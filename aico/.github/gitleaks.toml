@@ -1,0 +1,34 @@
+# AICO gitleaks config. Inherits the default rule set; adds AICO-specific
+# exclusions so simulator fixtures and ULID-shaped task-ids aren't flagged.
+title = "aico-gitleaks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aico-approval-token"
+description = "Catch test-mode approval flag leaks"
+regex = '''AICO_APPROVAL_TEST\s*=\s*1'''
+tags = ["aico", "policy"]
+
+[allowlist]
+description = "Paths and patterns that are intentionally not secrets"
+paths = [
+  '''ruflo-source/.*''',
+  '''.*\.swarm/.*''',
+  '''agentdb\.rvf''',
+  '''ruvector\.db''',
+  '''\.env\.example''',
+  # Docs reference AICO_APPROVAL_TEST=1 to warn against it; only
+  # actual settings.json values count as a leak.
+  '''plugins/aico-ops/skills/deployment-approval/SKILL\.md''',
+  '''docs/.*''',
+  '''.*RUNTIME_REPORT\.md''',
+  '''.*HARDENING_REPORT\.md''',
+  '''.*SECURITY_REPORT\.md''',
+  '''.*PRODUCTION_READINESS\.md''',
+]
+regexes = [
+  '''01H[A-Z0-9]{10,}''',          # ULID-shaped task-ids in sim fixtures
+  '''sim@local''',                 # simulator-fixture email
+]

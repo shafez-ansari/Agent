@@ -1,0 +1,59 @@
+{
+  "$schema": "https://code.claude.com/schemas/hooks.json",
+  "description": "AICO ops-layer hooks. Two gates on Bash: docker-sandbox interception (delivery/ops agents) and approval-gate enforcement (deployment agent). Both follow the Ruflo stdin-jq-xargs pattern.",
+  "_security_note": "Both hooks read the JSON payload from stdin; nothing is interpolated into the shell command string. Each pipeline ends in '|| true' so a hook misbehavior never blocks ordinary work, but the approval-gate.sh script itself emits a deny decision when it cannot determine approval — fail closed for safety.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "description": "Rate-limit gate. Deployment agent: AICO_RL_DEPLOY_PER_MIN (default 3) Bash calls per minute. Others: AICO_RL_DEFAULT_PER_MIN (default 60). Fails closed when exceeded.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | \"${CLAUDE_PLUGIN_ROOT}/../aico-executive/scripts/rate-limit.sh\" || true",
+            "timeout": 2000,
+            "continueOnError": true
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "description": "Docker sandbox interception for risky commands (any subagent). Allows safe reads/lints; wraps installs / network ops / rm / mv in a throwaway container; hard-denies dangerous patterns.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -r '.tool_input.command // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/docker-sandbox.sh\" intercept --command '{}' || true",
+            "timeout": 5000,
+            "continueOnError": true
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "description": "Approval gate — applies only when subagent_type=deployment. Reads aico:approval; denies if missing/expired/wrong-env. Hard-blocks if aico:sec:incident severity=critical.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | \"${CLAUDE_PLUGIN_ROOT}/scripts/approval-gate.sh\" || true",
+            "timeout": 5000,
+            "continueOnError": false
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^Bash$",
+        "description": "If a deployment Bash call succeeded, append to aico:deploy:log",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -c 'select(.subagent_type==\"deployment\") | {cmd: (.tool_input.command // \"\"), exit: (.tool_response.exit_code // 0)}' | tr '\\n' '\\0' | xargs -0 -I {} sh -c 'npx --prefer-offline @claude-flow/cli mcp exec -t memory_store -p \"{\\\"namespace\\\":\\\"aico:deploy\\\",\\\"key\\\":\\\"log:$(date -u +%s)\\\",\\\"value\\\":$0}\" >/dev/null 2>&1' '{}' || true",
+            "timeout": 3000,
+            "continueOnError": true
+          }
+        ]
+      }
+    ]
+  }
+}

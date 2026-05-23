@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Build output
+.next/
+dist/
+out/
+build/
+
+# Runtime artifacts (AICO + claude-flow CLI)
+.swarm/
+*.db
+*.db-shm
+*.db-wal
+*.rvf
+*.rvf.lock
+ruvector.db
+
+# Secrets — never commit
+.env
+.env.local
+.env.*.local
+secrets.json
+*.secret
+*.key
+*.pem
+
+# Audit dumps
+audit/
+
+# Logs
+*.log
+logs/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

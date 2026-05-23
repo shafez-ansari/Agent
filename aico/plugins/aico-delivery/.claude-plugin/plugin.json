@@ -1,0 +1,17 @@
+{
+  "name": "aico-delivery",
+  "version": "0.1.0",
+  "description": "AICO delivery layer: Frontend, Backend, UI/UX, QA agents. Composes ruflo-swarm + ruflo-browser + ruflo-testgen + ruflo-rag-memory.",
+  "author": { "name": "aico" },
+  "license": "MIT",
+  "engines": { "claudeCode": ">=2.0.0", "node": ">=20.0.0" },
+  "requires": [
+    { "name": "ruflo-core", "marketplace": "ruflo" },
+    { "name": "ruflo-swarm", "marketplace": "ruflo" }
+  ],
+  "optionalRequires": [
+    { "name": "ruflo-browser", "marketplace": "ruflo" },
+    { "name": "ruflo-testgen", "marketplace": "ruflo" },
+    { "name": "ruflo-rag-memory", "marketplace": "ruflo" }
+  ]
+}

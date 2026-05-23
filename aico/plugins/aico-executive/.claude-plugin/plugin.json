@@ -1,0 +1,12 @@
+{
+  "name": "aico-executive",
+  "version": "0.1.0",
+  "description": "AICO executive layer: CEO, CTO, Product Manager, Business agents. Owns vision, planning, autonomous routing, and the approval gate that downstream Deployment hooks consult.",
+  "author": { "name": "aico" },
+  "license": "MIT",
+  "engines": { "claudeCode": ">=2.0.0", "node": ">=20.0.0" },
+  "requires": [
+    { "name": "ruflo-core", "marketplace": "ruflo" },
+    { "name": "ruflo-agentdb", "marketplace": "ruflo" }
+  ]
+}

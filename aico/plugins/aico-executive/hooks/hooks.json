@@ -1,0 +1,59 @@
+{
+  "$schema": "https://code.claude.com/schemas/hooks.json",
+  "description": "AICO executive-layer hooks. Routes free-text user prompts to the right AICO slash command, consolidates lessons on Stop, preloads relevant lessons on SessionStart.",
+  "_security_note": "Uses the same stdin-jq-xargs pattern as Ruflo to avoid shell injection on tool inputs. All hook subcommands route through scripts/aico-hook.sh which prefers a local binary and falls back to no-op. Each pipeline ends in '|| true' so a hook failure never blocks the user.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "description": "Autonomous routing — classify free-text intent and suggest an AICO slash command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -r '.prompt // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/aico-hook.sh\" route --prompt '{}' || true",
+            "timeout": 3000,
+            "continueOnError": true
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "description": "Preload top-k relevant lessons from aico:lesson:* via vector similarity",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -r '.session_id // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/aico-hook.sh\" session-start --session-id '{}' || true",
+            "timeout": 8000,
+            "continueOnError": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "description": "Distill the just-completed work into aico:lesson:* via persistent-learning skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -r '.session_id // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/aico-hook.sh\" consolidate-lesson --session-id '{}' || true",
+            "timeout": 10000,
+            "continueOnError": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "description": "Same as Stop but scoped to a subagent — agent-specific lessons get tagged with subagent_type",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat | jq -r '{sid: .session_id, agent: .subagent_type} | @json' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/aico-hook.sh\" consolidate-lesson-subagent --payload '{}' || true",
+            "timeout": 10000,
+            "continueOnError": true
+          }
+        ]
+      }
+    ]
+  }
+}

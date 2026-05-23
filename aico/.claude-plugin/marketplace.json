@@ -1,0 +1,55 @@
+{
+  "name": "aico",
+  "description": "AICO — AI Software Company. Enterprise agent hierarchy (CEO → CTO → Product/Business → Frontend/Backend/UIUX/QA/Security/DevOps/Deployment) built on top of the Ruflo plugin marketplace. Reuses Ruflo swarm orchestration, AgentDB memory, RuVector embeddings, federation, AIDefence, and the claude-flow MCP server. AICO does not fork Ruflo — it installs alongside and composes its primitives.",
+  "owner": {
+    "name": "aico",
+    "url": "https://github.com/aico"
+  },
+  "plugins": [
+    {
+      "name": "aico-executive",
+      "source": "./plugins/aico-executive",
+      "description": "Executive layer — CEO, CTO, Product Manager, Business agents. Owns vision, planning, autonomous routing, and the approval workflow gate."
+    },
+    {
+      "name": "aico-delivery",
+      "source": "./plugins/aico-delivery",
+      "description": "Delivery layer — Frontend, Backend, UI/UX, QA agents. Composes ruflo-swarm, ruflo-browser, ruflo-testgen, ruflo-rag-memory."
+    },
+    {
+      "name": "aico-ops",
+      "source": "./plugins/aico-ops",
+      "description": "Ops layer — Security, DevOps, Deployment agents. GitHub automation, Docker sandbox execution, AIDefence gates, pre-deploy approval enforcement."
+    },
+    {
+      "name": "aico-dashboard",
+      "source": "./plugins/aico-dashboard",
+      "description": "Read-only monitoring — /aico-status, /aico-metrics. Queries memory namespaces across all AICO agents and renders unified state."
+    }
+  ],
+  "requires": {
+    "marketplaces": [
+      {
+        "name": "ruflo",
+        "source": "ruvnet/ruflo",
+        "reason": "AICO calls Ruflo MCP tools (memory_*, agent_*, swarm_*, agentdb_*, embeddings_*, federation_*, aidefence_*, browser_*, testgen_*) and depends on the claude-flow MCP server registered by ruflo-core."
+      }
+    ],
+    "plugins": [
+      { "name": "ruflo-core",       "marketplace": "ruflo", "reason": "Registers the claude-flow MCP server (300+ tools)." },
+      { "name": "ruflo-swarm",      "marketplace": "ruflo", "reason": "Swarm/agent spawn primitives used by CTO to fan out to delivery agents." },
+      { "name": "ruflo-agentdb",    "marketplace": "ruflo", "reason": "Memory namespaces and causal graph backing AICO's shared state." },
+      { "name": "ruflo-rag-memory", "marketplace": "ruflo", "reason": "Vector retrieval for persistent learning across sessions." }
+    ],
+    "optionalPlugins": [
+      { "name": "ruflo-federation",     "marketplace": "ruflo", "reason": "Cross-installation comms — only needed for multi-machine AICO deployments." },
+      { "name": "ruflo-aidefence",      "marketplace": "ruflo", "reason": "PII + prompt-injection gates used by the pre-deploy approval workflow." },
+      { "name": "ruflo-browser",        "marketplace": "ruflo", "reason": "Playwright substrate for UI/UX QA." },
+      { "name": "ruflo-testgen",        "marketplace": "ruflo", "reason": "Coverage analysis for QA agent." },
+      { "name": "ruflo-security-audit", "marketplace": "ruflo", "reason": "Dependency + CVE scanning for Security agent." },
+      { "name": "ruflo-jujutsu",        "marketplace": "ruflo", "reason": "Diff risk scoring for DevOps PR review." },
+      { "name": "ruflo-autopilot",      "marketplace": "ruflo", "reason": "270s cache-aware /loop heartbeat for long-running feature pipelines." },
+      { "name": "ruflo-intelligence",   "marketplace": "ruflo", "reason": "4-step learning pipeline (RETRIEVE → JUDGE → DISTILL → CONSOLIDATE) for persistent agent lessons." }
+    ]
+  }
+}

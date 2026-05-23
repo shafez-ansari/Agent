@@ -1,0 +1,147 @@
+name: aico-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: smoke (JSON + bash + router + sandbox + gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/smoke.sh
+
+  e2e:
+    name: e2e simulation (real MCP, ephemeral DB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-aico-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: npm-aico-${{ runner.os }}-
+      - name: Warm up claude-flow CLI
+        run: npx -y @claude-flow/cli@3.7.0-alpha.79 --version
+      - name: Run e2e simulator
+        run: bash scripts/e2e-simulate.sh
+      - name: Upload AgentDB snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentdb-after-e2e
+          path: |
+            agentdb.rvf
+            .swarm/
+          retention-days: 3
+          if-no-files-found: ignore
+
+  resilience:
+    name: resilience (fail-scenarios)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: bash scripts/fail-scenarios.sh
+
+  lint:
+    name: shellcheck + jsonlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y shellcheck
+      - name: shellcheck (errors fail; warnings/info informational)
+        run: find . -name '*.sh' -not -path './ruflo-source/*' -not -path './node_modules/*' -print0 | xargs -0 shellcheck -S error
+      - name: shellcheck (warn — informational only)
+        continue-on-error: true
+        run: find . -name '*.sh' -not -path './ruflo-source/*' -not -path './node_modules/*' -print0 | xargs -0 shellcheck -S warning
+      - name: JSON validity
+        run: |
+          fail=0
+          for f in $(find . -name '*.json' -not -path './node_modules/*' -not -path './ruflo-source/*'); do
+            jq -e . "$f" >/dev/null 2>&1 || { echo "FAIL $f"; fail=1; }
+          done
+          exit $fail
+
+  agent-frontmatter:
+    name: agent + skill frontmatter
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify every agent and skill has YAML frontmatter
+        run: |
+          fail=0
+          for f in $(find plugins -path '*/agents/*.md' -o -path '*/skills/*/SKILL.md'); do
+            head -1 "$f" | grep -q '^---$' || { echo "FAIL $f"; fail=1; }
+          done
+          exit $fail
+
+  secret-scan:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          config-path: .github/gitleaks.toml
+
+  pr-validation:
+    name: PR validation (title + body + size guard)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Title is non-trivial
+        env:
+          T: ${{ github.event.pull_request.title }}
+        run: |
+          [ "${#T}" -ge 10 ] || { echo "PR title too short (<10 chars): $T"; exit 1; }
+          case "$T" in fix:*|feat:*|refactor:*|chore:*|docs:*|test:*|ci:*|aico\(*\):*) ;;
+            *) echo "PR title should follow conventional commits (fix:/feat:/aico(<task>):/...)"; exit 1 ;;
+          esac
+      - name: Diff size guard (warn over 500 lines)
+        run: |
+          added=$(git diff origin/${{ github.base_ref }}...HEAD --shortstat | awk '{print $4+$6}')
+          echo "Changed lines: ${added:-0}"
+          if [ "${added:-0}" -gt 500 ]; then
+            echo "::warning::Large PR (${added} lines). Consider splitting."
+          fi
+
+  branch-protection-doc:
+    name: branch protection doc check
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: HARDENING_REPORT mentions required checks
+        run: |
+          test -f HARDENING_REPORT.md || { echo "HARDENING_REPORT.md missing"; exit 1; }
+          for ctx in smoke e2e resilience lint agent-frontmatter secret-scan; do
+            grep -q "$ctx" HARDENING_REPORT.md || { echo "HARDENING_REPORT.md missing required-check ref: $ctx"; exit 1; }
+          done

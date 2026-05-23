@@ -1,0 +1,17 @@
+{
+  "name": "aico-ops",
+  "version": "0.1.0",
+  "description": "AICO ops layer: Security, DevOps, Deployment agents. GitHub automation via gh CLI, Docker sandbox execution, AIDefence gates, and the pre-deploy approval enforcement hook.",
+  "author": { "name": "aico" },
+  "license": "MIT",
+  "engines": { "claudeCode": ">=2.0.0", "node": ">=20.0.0" },
+  "requires": [
+    { "name": "ruflo-core", "marketplace": "ruflo" },
+    { "name": "aico-executive", "marketplace": "aico" }
+  ],
+  "optionalRequires": [
+    { "name": "ruflo-aidefence", "marketplace": "ruflo" },
+    { "name": "ruflo-security-audit", "marketplace": "ruflo" },
+    { "name": "ruflo-jujutsu", "marketplace": "ruflo" }
+  ]
+}

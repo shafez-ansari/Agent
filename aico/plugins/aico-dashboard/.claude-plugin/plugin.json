@@ -1,0 +1,11 @@
+{
+  "name": "aico-dashboard",
+  "version": "0.1.0",
+  "description": "AICO read-only monitoring. /aico-status renders a markdown dashboard from AgentDB memory namespaces; /aico-metrics summarizes cost, token, and routing telemetry.",
+  "author": { "name": "aico" },
+  "license": "MIT",
+  "engines": { "claudeCode": ">=2.0.0", "node": ">=20.0.0" },
+  "requires": [
+    { "name": "ruflo-core", "marketplace": "ruflo" }
+  ]
+}

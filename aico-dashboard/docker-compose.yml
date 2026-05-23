@@ -1,0 +1,19 @@
+services:
+  aico-dashboard:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_AICO_API: http://192.168.251.122:7001
+    image: aico-dashboard:0.1.0
+    container_name: aico-dashboard
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 8s

@@ -1,0 +1,11 @@
+{
+  "name": "aico",
+  "version": "0.1.0",
+  "description": "AICO marketplace meta — see ./marketplace.json for the plugin list.",
+  "author": { "name": "aico" },
+  "license": "MIT",
+  "engines": {
+    "claudeCode": ">=2.0.0",
+    "node": ">=20.0.0"
+  }
+}

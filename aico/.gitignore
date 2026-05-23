@@ -1,0 +1,27 @@
+# Local secrets
+.env
+.env.local
+.env.*.local
+
+# claude-flow runtime artifacts (created by `mcp exec` calls)
+.swarm/
+ruvector.db
+agentdb.rvf
+agentdb.rvf.lock
+
+# Logs
+*.log
+logs/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Editor noise
+.vscode/
+.idea/
+*.swp
+
+# Backups
+*.bak
+audit/  # if using the cron'd audit dump from RUNTIME_REPORT §6

@@ -1,0 +1,130 @@
+name: aico-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: AICO task-id to deploy (format 01H...)
+        required: true
+        type: string
+      target_env:
+        description: Target environment
+        required: true
+        type: choice
+        options: [staging, prod]
+        default: staging
+      override_security:
+        description: Override aico:sec:scan=block (audited)
+        type: boolean
+        default: false
+      ci_bypass:
+        description: Bypass failing CI check
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  deployments: write
+  issues: write
+
+concurrency:
+  group: aico-deploy-${{ inputs.target_env }}
+  cancel-in-progress: false   # never cancel an in-flight deploy
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      approved: ${{ steps.approval.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+
+      - name: Render dashboard for task-id
+        run: bash plugins/aico-dashboard/scripts/render-dashboard.sh status --task-id ${{ inputs.task_id }}
+
+      - name: Save pre-deploy checkpoint
+        run: bash plugins/aico-ops/scripts/rollback-checkpoint.sh save ${{ inputs.task_id }} pre-deploy
+
+      - name: Snapshot audit log
+        run: bash plugins/aico-ops/scripts/audit-log.sh dump --task-id ${{ inputs.task_id }} --out audit/
+
+      - name: Upload pre-deploy audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-pre-${{ inputs.task_id }}
+          path: audit/
+          retention-days: 90
+
+      - id: approval
+        name: Verify approval record exists and is unexpired
+        env:
+          TID: ${{ inputs.task_id }}
+        run: |
+          . plugins/aico-executive/scripts/_mcp.sh
+          appr="$(mem_retrieve aico:approval "$TID")"
+          [ -n "$appr" ] || { echo "::error::no aico:approval:$TID — run /aico-approve first"; exit 1; }
+          exp="$(printf '%s' "$appr" | jq -r .expires_at)"
+          now=$(date -u +%s)
+          eep=$(date -u -d "$exp" +%s 2>/dev/null || echo 0)
+          [ "$eep" -gt "$now" ] || { echo "::error::approval expired at $exp"; exit 1; }
+          echo "ok=true" >> $GITHUB_OUTPUT
+
+  deploy:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ inputs.target_env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+
+      - name: Deploy via project-specific runner
+        # Each project wires its own deploy step here. AICO only enforces:
+        # checkpoint → audit → verify → rollback chain around it.
+        run: |
+          echo "AICO deploy stub for task-id ${{ inputs.task_id }} → ${{ inputs.target_env }}"
+          echo "Wire your actual deploy command here (e.g. kubectl apply, terraform apply)."
+
+      - name: Post-deploy verify
+        run: bash plugins/aico-ops/scripts/deploy-verify.sh ${{ inputs.task_id }} --retries 3 --delay 10
+
+      - name: Save post-deploy checkpoint
+        if: success()
+        run: bash plugins/aico-ops/scripts/rollback-checkpoint.sh save ${{ inputs.task_id }} post-deploy
+
+      - name: Snapshot audit log
+        if: always()
+        run: bash plugins/aico-ops/scripts/audit-log.sh dump --task-id ${{ inputs.task_id }} --out audit/
+
+      - name: Upload post-deploy audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-post-${{ inputs.task_id }}
+          path: audit/
+          retention-days: 90
+
+  rollback-on-failure:
+    needs: deploy
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Trigger rollback
+        run: bash plugins/aico-ops/scripts/rollback-checkpoint.sh latest ${{ inputs.task_id }}
+      - name: Notify (GitHub issue)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "AICO rollback: ${{ inputs.task_id }} → ${{ inputs.target_env }}" \
+            --label aico,incident \
+            --body "Deploy failed; rollback triggered. Pre-deploy audit artifact: audit-pre-${{ inputs.task_id }}."

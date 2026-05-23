@@ -1,0 +1,593 @@
+From f4c25d8fe0ebbf71c7ce91f9782b67658ed1164c Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:38:50 +0530
+Subject: [PATCH 1/6] feat(auth): JWT module with refresh + RBAC
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- src/auth/keys.js: HS256 secret factory for access + refresh
+- src/auth/tokens.js: mint/verify with jti, issuer/audience claims, in-memory revocation list
+- src/auth/rbac.js: role→permission map (admin/member/viewer) + requirePermission middleware
+- src/auth/middleware.js: requireAuth Bearer extractor
+- src/auth/users.js: 3 seeded users (sha256 pw, demo only — DB-backed in v0.3)
+- Dockerfile: multi-stage node:20-alpine + non-root user + HEALTHCHECK
+---
+ .dockerignore          |  1 +
+ Dockerfile             |  1 +
+ src/auth/keys.js       | 14 ++++++++++
+ src/auth/middleware.js | 13 ++++++++++
+ src/auth/rbac.js       | 23 +++++++++++++++++
+ src/auth/tokens.js     | 58 ++++++++++++++++++++++++++++++++++++++++++
+ src/auth/users.js      | 17 +++++++++++++
+ 7 files changed, 127 insertions(+)
+ create mode 100644 src/auth/keys.js
+ create mode 100644 src/auth/middleware.js
+ create mode 100644 src/auth/rbac.js
+ create mode 100644 src/auth/tokens.js
+ create mode 100644 src/auth/users.js
+
+diff --git a/.dockerignore b/.dockerignore
+index 14e6bae..58b68aa 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -1,4 +1,5 @@
+ node_modules
+ .git
++coverage
+ *.log
+ test
+diff --git a/Dockerfile b/Dockerfile
+index 1fc3308..3feb76e 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -2,6 +2,7 @@ FROM node:20-alpine AS deps
+ WORKDIR /app
+ COPY package.json ./
+ RUN npm install --omit=dev --no-audit --no-fund
++
+ FROM node:20-alpine
+ WORKDIR /app
+ ENV NODE_ENV=production
+diff --git a/src/auth/keys.js b/src/auth/keys.js
+new file mode 100644
+index 0000000..b0616b1
+--- /dev/null
++++ b/src/auth/keys.js
+@@ -0,0 +1,14 @@
++import { generateSecret } from 'jose';
++
++let accessSecret;
++let refreshSecret;
++
++export async function getAccessSecret() {
++  if (!accessSecret) accessSecret = await generateSecret('HS256', { extractable: false });
++  return accessSecret;
++}
++
++export async function getRefreshSecret() {
++  if (!refreshSecret) refreshSecret = await generateSecret('HS256', { extractable: false });
++  return refreshSecret;
++}
+diff --git a/src/auth/middleware.js b/src/auth/middleware.js
+new file mode 100644
+index 0000000..183317b
+--- /dev/null
++++ b/src/auth/middleware.js
+@@ -0,0 +1,13 @@
++import { verifyAccessToken } from './tokens.js';
++
++export async function requireAuth(req, res, next) {
++  const header = req.headers.authorization || '';
++  const match = header.match(/^Bearer\s+(.+)$/i);
++  if (!match) return res.status(401).json({ error: 'missing bearer token' });
++  try {
++    req.user = await verifyAccessToken(match[1]);
++    next();
++  } catch (e) {
++    res.status(401).json({ error: 'invalid token', detail: e.code || e.message });
++  }
++}
+diff --git a/src/auth/rbac.js b/src/auth/rbac.js
+new file mode 100644
+index 0000000..1c9df43
+--- /dev/null
++++ b/src/auth/rbac.js
+@@ -0,0 +1,23 @@
++// Minimal RBAC: a role grants a set of permissions; a route names required perms.
++const ROLE_PERMS = {
++  admin:   ['user:read', 'user:write', 'admin:read', 'admin:write'],
++  member:  ['user:read', 'user:write'],
++  viewer:  ['user:read'],
++};
++
++export function permissionsForRoles(roles = []) {
++  const out = new Set();
++  for (const r of roles) for (const p of ROLE_PERMS[r] || []) out.add(p);
++  return out;
++}
++
++export function requirePermission(perm) {
++  return (req, res, next) => {
++    const roles = req.user?.roles || [];
++    const perms = permissionsForRoles(roles);
++    if (!perms.has(perm)) {
++      return res.status(403).json({ error: 'forbidden', required: perm, roles });
++    }
++    next();
++  };
++}
+diff --git a/src/auth/tokens.js b/src/auth/tokens.js
+new file mode 100644
+index 0000000..937c130
+--- /dev/null
++++ b/src/auth/tokens.js
+@@ -0,0 +1,58 @@
++import { SignJWT, jwtVerify } from 'jose';
++import { getAccessSecret, getRefreshSecret } from './keys.js';
++
++const ACCESS_TTL_SEC = Number(process.env.ACCESS_TTL_SEC || 900);          // 15 min
++const REFRESH_TTL_SEC = Number(process.env.REFRESH_TTL_SEC || 60 * 60 * 24 * 14); // 14 days
++const ISSUER = 'aico-demo';
++const AUDIENCE = 'aico-demo-client';
++
++const revokedJti = new Set();
++
++export async function mintAccessToken({ sub, roles }) {
++  const secret = await getAccessSecret();
++  const jti = `acc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
++  return new SignJWT({ roles })
++    .setProtectedHeader({ alg: 'HS256' })
++    .setSubject(sub)
++    .setIssuer(ISSUER)
++    .setAudience(AUDIENCE)
++    .setJti(jti)
++    .setIssuedAt()
++    .setExpirationTime(`${ACCESS_TTL_SEC}s`)
++    .sign(secret);
++}
++
++export async function mintRefreshToken({ sub }) {
++  const secret = await getRefreshSecret();
++  const jti = `ref-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
++  return new SignJWT({})
++    .setProtectedHeader({ alg: 'HS256' })
++    .setSubject(sub)
++    .setIssuer(ISSUER)
++    .setAudience(AUDIENCE)
++    .setJti(jti)
++    .setIssuedAt()
++    .setExpirationTime(`${REFRESH_TTL_SEC}s`)
++    .sign(secret);
++}
++
++export async function verifyAccessToken(token) {
++  const secret = await getAccessSecret();
++  const { payload } = await jwtVerify(token, secret, { issuer: ISSUER, audience: AUDIENCE });
++  if (payload.jti && revokedJti.has(payload.jti)) {
++    const err = new Error('token revoked'); err.code = 'TOKEN_REVOKED'; throw err;
++  }
++  return payload;
++}
++
++export async function verifyRefreshToken(token) {
++  const secret = await getRefreshSecret();
++  const { payload } = await jwtVerify(token, secret, { issuer: ISSUER, audience: AUDIENCE });
++  if (payload.jti && revokedJti.has(payload.jti)) {
++    const err = new Error('token revoked'); err.code = 'TOKEN_REVOKED'; throw err;
++  }
++  return payload;
++}
++
++export function revokeJti(jti) { revokedJti.add(jti); }
++export function _resetRevocations() { revokedJti.clear(); }
+diff --git a/src/auth/users.js b/src/auth/users.js
+new file mode 100644
+index 0000000..d8fa810
+--- /dev/null
++++ b/src/auth/users.js
+@@ -0,0 +1,17 @@
++import { createHash } from 'node:crypto';
++
++// In-memory user store for the demo. Real impl would talk to a DB.
++const USERS = new Map([
++  ['alice', { sub: 'u-alice', password_sha256: sha256('alice-pw'),  roles: ['admin'] }],
++  ['bob',   { sub: 'u-bob',   password_sha256: sha256('bob-pw'),    roles: ['member'] }],
++  ['carol', { sub: 'u-carol', password_sha256: sha256('carol-pw'),  roles: ['viewer'] }],
++]);
++
++export function sha256(s) { return createHash('sha256').update(s).digest('hex'); }
++
++export function authenticate(username, password) {
++  const u = USERS.get(username);
++  if (!u) return null;
++  if (u.password_sha256 !== sha256(password)) return null;
++  return { sub: u.sub, roles: u.roles };
++}
+-- 
+2.43.0
+
+
+From 0825e58e8842cdaa4a28c251cb3a9ca5c0d73bcf Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:38:50 +0530
+Subject: [PATCH 2/6] feat(server): wire /auth/login /auth/refresh /auth/logout
+ + protected /me /users /admin/audit
+
+---
+ src/server.js | 74 ++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 71 insertions(+), 3 deletions(-)
+
+diff --git a/src/server.js b/src/server.js
+index 627cbaa..82ae0ee 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -1,11 +1,79 @@
+ import express from 'express';
++import { authenticate } from './auth/users.js';
++import {
++  mintAccessToken, mintRefreshToken,
++  verifyAccessToken, verifyRefreshToken,
++  revokeJti,
++} from './auth/tokens.js';
++import { requireAuth } from './auth/middleware.js';
++import { requirePermission } from './auth/rbac.js';
+ 
+ const app = express();
+ app.use(express.json());
+ 
+-app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'aico-demo', version: '0.1.0' }));
++app.get('/health', (_req, res) => res.json({
++  status: 'ok',
++  service: 'aico-demo',
++  version: '0.2.0-jwt',
++  features: ['jwt', 'refresh-tokens', 'rbac'],
++}));
+ 
+-app.get('/', (_req, res) => res.send('aico-demo baseline'));
++// POST /auth/login → { access, refresh }
++app.post('/auth/login', async (req, res) => {
++  const { username, password } = req.body || {};
++  if (!username || !password) return res.status(400).json({ error: 'username + password required' });
++  const user = authenticate(username, password);
++  if (!user) return res.status(401).json({ error: 'invalid credentials' });
++  const [access, refresh] = await Promise.all([
++    mintAccessToken({ sub: user.sub, roles: user.roles }),
++    mintRefreshToken({ sub: user.sub }),
++  ]);
++  res.json({ access, refresh, sub: user.sub, roles: user.roles });
++});
++
++// POST /auth/refresh → { access }
++app.post('/auth/refresh', async (req, res) => {
++  const token = req.body?.refresh;
++  if (!token) return res.status(400).json({ error: 'refresh token required' });
++  try {
++    const payload = await verifyRefreshToken(token);
++    // Re-mint access; preserve sub. In a real impl we'd look up current roles by sub.
++    // For the demo we look them up from the in-memory store via username==sub.split('-')[1].
++    const username = payload.sub.replace(/^u-/, '');
++    const user = authenticate(username, undefined) || { sub: payload.sub, roles: rolesFromSub(username) };
++    const access = await mintAccessToken({ sub: payload.sub, roles: user.roles });
++    res.json({ access, sub: payload.sub, roles: user.roles });
++  } catch (e) {
++    res.status(401).json({ error: 'invalid refresh', detail: e.code || e.message });
++  }
++});
++
++// POST /auth/logout → revoke the presented access token's jti
++app.post('/auth/logout', requireAuth, (req, res) => {
++  if (req.user?.jti) revokeJti(req.user.jti);
++  res.json({ revoked: req.user?.jti || null });
++});
++
++// Protected example routes
++app.get('/me', requireAuth, (req, res) => res.json({ user: req.user }));
++app.get('/users', requireAuth, requirePermission('user:read'), (_req, res) => {
++  res.json({ users: [{ sub: 'u-alice' }, { sub: 'u-bob' }, { sub: 'u-carol' }] });
++});
++app.get('/admin/audit', requireAuth, requirePermission('admin:read'), (_req, res) => {
++  res.json({ audit: 'placeholder — admin-only endpoint' });
++});
++
++function rolesFromSub(username) {
++  if (username === 'alice') return ['admin'];
++  if (username === 'bob') return ['member'];
++  if (username === 'carol') return ['viewer'];
++  return [];
++}
+ 
+ const port = Number(process.env.PORT || 3000);
+-app.listen(port, '0.0.0.0', () => console.log(`baseline listening on ${port}`));
++const server = app.listen(port, '0.0.0.0', () => console.log(`aico-demo (jwt) listening on ${port}`));
++
++process.on('SIGTERM', () => server.close());
++process.on('SIGINT',  () => server.close());
++
++export { app };
+-- 
+2.43.0
+
+
+From 38c3f97de100fb7f10361307c9966c1d7705b477 Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:38:50 +0530
+Subject: [PATCH 3/6] test(auth): 10 unit tests (authenticate, rbac perms, jwt
+ round-trip, revocation, tamper)
+
+---
+ test/auth.test.js | 67 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+ create mode 100644 test/auth.test.js
+
+diff --git a/test/auth.test.js b/test/auth.test.js
+new file mode 100644
+index 0000000..882ed1e
+--- /dev/null
++++ b/test/auth.test.js
+@@ -0,0 +1,67 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {
++  mintAccessToken, mintRefreshToken,
++  verifyAccessToken, verifyRefreshToken,
++  revokeJti, _resetRevocations,
++} from '../src/auth/tokens.js';
++import { authenticate } from '../src/auth/users.js';
++import { permissionsForRoles } from '../src/auth/rbac.js';
++
++test('authenticate: known user with correct password', () => {
++  const u = authenticate('alice', 'alice-pw');
++  assert.equal(u.sub, 'u-alice');
++  assert.deepEqual(u.roles, ['admin']);
++});
++
++test('authenticate: known user with wrong password fails', () => {
++  assert.equal(authenticate('alice', 'wrong'), null);
++});
++
++test('authenticate: unknown user fails', () => {
++  assert.equal(authenticate('mallory', 'x'), null);
++});
++
++test('rbac: admin gets all admin perms', () => {
++  const p = permissionsForRoles(['admin']);
++  assert.ok(p.has('admin:write'));
++  assert.ok(p.has('user:read'));
++});
++
++test('rbac: viewer cannot write', () => {
++  const p = permissionsForRoles(['viewer']);
++  assert.ok(p.has('user:read'));
++  assert.ok(!p.has('user:write'));
++});
++
++test('rbac: empty roles → empty perms', () => {
++  assert.equal(permissionsForRoles([]).size, 0);
++});
++
++test('jwt: round-trip access token', async () => {
++  const t = await mintAccessToken({ sub: 'u-alice', roles: ['admin'] });
++  const payload = await verifyAccessToken(t);
++  assert.equal(payload.sub, 'u-alice');
++  assert.deepEqual(payload.roles, ['admin']);
++  assert.equal(payload.iss, 'aico-demo');
++});
++
++test('jwt: round-trip refresh token', async () => {
++  const t = await mintRefreshToken({ sub: 'u-bob' });
++  const payload = await verifyRefreshToken(t);
++  assert.equal(payload.sub, 'u-bob');
++});
++
++test('jwt: revoked jti throws TOKEN_REVOKED', async () => {
++  _resetRevocations();
++  const t = await mintAccessToken({ sub: 'u-alice', roles: ['admin'] });
++  const payload = await verifyAccessToken(t);
++  revokeJti(payload.jti);
++  await assert.rejects(() => verifyAccessToken(t), e => e.code === 'TOKEN_REVOKED');
++});
++
++test('jwt: tampered token throws', async () => {
++  const t = await mintAccessToken({ sub: 'u-alice', roles: ['admin'] });
++  const tampered = t.slice(0, -3) + 'xxx';
++  await assert.rejects(() => verifyAccessToken(tampered));
++});
+-- 
+2.43.0
+
+
+From be6e4db97a1347806e00063bb8383ec1c4de4f16 Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:39:12 +0530
+Subject: [PATCH 4/6] fix(test): use glob pattern for node --test (trailing
+ slash not auto-walked on this version)
+
+---
+ package.json | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/package.json b/package.json
+index 4d7d39c..c9451fd 100644
+--- a/package.json
++++ b/package.json
+@@ -6,7 +6,7 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/server.js",
+-    "test": "node --test test/"
++    "test": "node --test test/*.test.js"
+   },
+   "dependencies": {
+     "express": "4.21.2",
+-- 
+2.43.0
+
+
+From d012aca008ea50cf9eb441ce1b9f96fe81c96e7e Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:42:27 +0530
+Subject: [PATCH 5/6] =?UTF-8?q?fix(auth):=20refresh=20route=20bug=20?=
+ =?UTF-8?q?=E2=80=94=20don't=20call=20authenticate()=20with=20undefined=20?=
+ =?UTF-8?q?pw?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The refresh route called authenticate(username, undefined) as a fallback before
+falling through to rolesFromSub. authenticate runs sha256(undefined) which throws
+ERR_INVALID_ARG_TYPE, the whole call rejects, and the user gets a 401.
+
+Caught by hitting POST /auth/refresh against the staging container; node test
+suite added (test/server.test.js, 7 HTTP tests including the refresh round-trip)
+to keep this from regressing.
+
+Fix: skip authenticate; use rolesFromSub directly (which is what the existing
+fallback was already doing — the authenticate call was vestigial).
+---
+ src/server.js       | 13 ++++-----
+ test/server.test.js | 66 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+), 6 deletions(-)
+ create mode 100644 test/server.test.js
+
+diff --git a/src/server.js b/src/server.js
+index 82ae0ee..fa39bba 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -1,5 +1,5 @@
+ import express from 'express';
+-import { authenticate } from './auth/users.js';
++import { authenticate } from './auth/users.js'; // used by /auth/login
+ import {
+   mintAccessToken, mintRefreshToken,
+   verifyAccessToken, verifyRefreshToken,
+@@ -37,12 +37,13 @@ app.post('/auth/refresh', async (req, res) => {
+   if (!token) return res.status(400).json({ error: 'refresh token required' });
+   try {
+     const payload = await verifyRefreshToken(token);
+-    // Re-mint access; preserve sub. In a real impl we'd look up current roles by sub.
+-    // For the demo we look them up from the in-memory store via username==sub.split('-')[1].
++    // Look up current roles by sub. Demo impl maps sub→roles directly; a real
++    // impl would consult the user store (and reject if the user was disabled
++    // since the refresh was issued).
+     const username = payload.sub.replace(/^u-/, '');
+-    const user = authenticate(username, undefined) || { sub: payload.sub, roles: rolesFromSub(username) };
+-    const access = await mintAccessToken({ sub: payload.sub, roles: user.roles });
+-    res.json({ access, sub: payload.sub, roles: user.roles });
++    const roles = rolesFromSub(username);
++    const access = await mintAccessToken({ sub: payload.sub, roles });
++    res.json({ access, sub: payload.sub, roles });
+   } catch (e) {
+     res.status(401).json({ error: 'invalid refresh', detail: e.code || e.message });
+   }
+diff --git a/test/server.test.js b/test/server.test.js
+new file mode 100644
+index 0000000..777fcec
+--- /dev/null
++++ b/test/server.test.js
+@@ -0,0 +1,66 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import http from 'node:http';
++
++// Lightweight HTTP test against an in-process server started on a random port.
++import { app } from '../src/server.js';
++
++let server, base;
++
++test('starts test server', async () => {
++  server = http.createServer(app);
++  await new Promise(r => server.listen(0, '127.0.0.1', r));
++  const { port } = server.address();
++  base = `http://127.0.0.1:${port}`;
++});
++
++async function j(path, opts = {}) {
++  const r = await fetch(base + path, opts);
++  let body; try { body = await r.json(); } catch { body = await r.text(); }
++  return { status: r.status, body };
++}
++
++test('GET /health → 200 ok', async () => {
++  const r = await j('/health');
++  assert.equal(r.status, 200);
++  assert.equal(r.body.status, 'ok');
++});
++
++test('POST /auth/login alice → 200 with tokens', async () => {
++  const r = await j('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'alice', password: 'alice-pw' }) });
++  assert.equal(r.status, 200);
++  assert.ok(r.body.access);
++  assert.ok(r.body.refresh);
++});
++
++test('POST /auth/login bad pw → 401', async () => {
++  const r = await j('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'alice', password: 'wrong' }) });
++  assert.equal(r.status, 401);
++});
++
++test('GET /admin/audit as viewer carol → 403', async () => {
++  const login = await j('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'carol', password: 'carol-pw' }) });
++  const r = await j('/admin/audit', { headers: { authorization: `Bearer ${login.body.access}` } });
++  assert.equal(r.status, 403);
++  assert.equal(r.body.required, 'admin:read');
++});
++
++test('POST /auth/refresh round-trip', async () => {
++  const login = await j('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'bob', password: 'bob-pw' }) });
++  const r = await j('/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh: login.body.refresh }) });
++  assert.equal(r.status, 200, `body: ${JSON.stringify(r.body)}`);
++  assert.ok(r.body.access);
++  assert.deepEqual(r.body.roles, ['member']);
++});
++
++test('POST /auth/logout revokes access', async () => {
++  const login = await j('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'alice', password: 'alice-pw' }) });
++  const access = login.body.access;
++  const logout = await j('/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${access}` } });
++  assert.equal(logout.status, 200);
++  const me = await j('/me', { headers: { authorization: `Bearer ${access}` } });
++  assert.equal(me.status, 401);
++  assert.equal(me.body.detail, 'TOKEN_REVOKED');
++});
++
++test('shuts down test server', () => server.close());
+-- 
+2.43.0
+
+
+From 1b93494040126ce67ab020fea540990aa2c4d332 Mon Sep 17 00:00:00 2001
+From: AICO DevOps <aico-devops@srv01>
+Date: Sat, 23 May 2026 15:42:40 +0530
+Subject: [PATCH 6/6] fix(server): guard auto-listen so import.meta.url tests
+ don't bind port 3000
+
+---
+ src/server.js | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/src/server.js b/src/server.js
+index fa39bba..49b8b7f 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -71,10 +71,12 @@ function rolesFromSub(username) {
+   return [];
+ }
+ 
+-const port = Number(process.env.PORT || 3000);
+-const server = app.listen(port, '0.0.0.0', () => console.log(`aico-demo (jwt) listening on ${port}`));
+-
+-process.on('SIGTERM', () => server.close());
+-process.on('SIGINT',  () => server.close());
++// Auto-start only when invoked as the entry point (not when imported by tests).
++if (import.meta.url === `file://${process.argv[1]}`) {
++  const port = Number(process.env.PORT || 3000);
++  const server = app.listen(port, '0.0.0.0', () => console.log(`aico-demo (jwt) listening on ${port}`));
++  process.on('SIGTERM', () => server.close());
++  process.on('SIGINT',  () => server.close());
++}
+ 
+ export { app };
+-- 
+2.43.0
+
